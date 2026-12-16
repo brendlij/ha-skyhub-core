@@ -8,7 +8,16 @@
 // screen even while SkyHub is unreachable.
 
 const STATIC_BASE = "/skyhub_core_static";
-const VIEWER_URL = `${STATIC_BASE}/skyhub-roof-3d.js`;
+// Carry the card's own version query over to the viewer, so an update of
+// the integration also gets past the browser cache for the 3D bundle.
+const VERSION_QUERY = (() => {
+  try {
+    return new URL(import.meta.url).search;
+  } catch {
+    return "";
+  }
+})();
+const VIEWER_URL = `${STATIC_BASE}/skyhub-roof-3d.js${VERSION_QUERY}`;
 
 // The viewer is imported lazily rather than at module scope. A top-level
 // import that fails aborts the whole module, so customElements.define below
@@ -21,15 +30,70 @@ function loadViewer() {
   return viewerPromise;
 }
 
+const TEXT = {
+  de: {
+    open: "Offen",
+    closed: "Geschlossen",
+    opening: "Öffnet",
+    closing: "Schließt",
+    stopped: "Gestoppt",
+    unavailable: "Nicht erreichbar",
+    unknown: "Position unbekannt",
+    stale: "nicht kalibriert",
+    failed: "3D-Ansicht konnte nicht geladen werden",
+  },
+  en: {
+    open: "Open",
+    closed: "Closed",
+    opening: "Opening",
+    closing: "Closing",
+    stopped: "Stopped",
+    unavailable: "Unavailable",
+    unknown: "Position unknown",
+    stale: "uncalibrated",
+    failed: "3D view failed to load",
+  },
+};
+
+const STYLE = `
+  :host { display: block; }
+  ha-card { overflow: hidden; height: 100%; }
+  .viewport { position: relative; height: var(--skyhub-roof-height, 280px); overflow: hidden; cursor: pointer; }
+  .viewport.interactive { cursor: grab; }
+  skyhub-roof-3d { display: block; height: 100%; }
+  .overlay {
+    position: absolute; left: 16px; right: 16px; bottom: 14px;
+    display: flex; align-items: center; gap: 10px; pointer-events: none;
+  }
+  .pill {
+    display: inline-flex; align-items: center; gap: 8px;
+    padding: 6px 12px; border-radius: 999px;
+    background: color-mix(in srgb, var(--card-background-color, #1c1c1c) 82%, transparent);
+    backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px);
+    color: var(--primary-text-color); font-size: 13px; font-weight: 600; white-space: nowrap;
+  }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--dot, #94a3b8); flex: 0 0 8px; }
+  .moving .dot { animation: pulse 1.1s ease-in-out infinite; }
+  .note { font-weight: 500; color: var(--warning-color, #f59e0b); }
+  .bar {
+    flex: 1; height: 4px; border-radius: 999px; overflow: hidden;
+    background: color-mix(in srgb, var(--primary-text-color) 14%, transparent);
+  }
+  .fill { height: 100%; width: 0; border-radius: inherit; background: var(--dot, #94a3b8); transition: width .6s ease; }
+  @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: .3; } }
+`;
+
 class SkyHubRoofCard extends HTMLElement {
   #element = null;
-  #status = null;
-  #lock = null;
-  #entity = null;
-  #title = "";
-  #locked = true;
-  #lastPercent = null;
+  #viewport = null;
+  #pill = null;
+  #label = null;
+  #note = null;
+  #fill = null;
+  #config = {};
   #hass = null;
+  #lastPercent = undefined;
+  #failed = false;
 
   static getStubConfig(hass) {
     const cover = Object.keys(hass?.states ?? {}).find(
@@ -42,17 +106,23 @@ class SkyHubRoofCard extends HTMLElement {
     if (!config?.entity || !config.entity.startsWith("cover.")) {
       throw new Error("Set `entity` to the roof cover, e.g. cover.skyhub");
     }
-    this.#entity = config.entity;
-    this.#title = config.title ?? "";
-    // Locked by default. An unlocked scene swallows the wheel, so scrolling
-    // the dashboard past the card zooms the roof instead of moving the page,
-    // and a stray drag leaves the view pointing somewhere nobody chose.
-    this.#locked = config.locked !== false;
+    // `interactive: true` lets the scene be orbited and zoomed. It is off by
+    // default because a live scene swallows the scroll wheel: scrolling the
+    // dashboard past the card would zoom the roof instead of moving the page.
+    // `locked: false` is the older spelling of the same option.
+    const interactive = config.interactive === true || config.locked === false;
+    this.#config = { ...config, interactive };
     this.#render();
+    this.#applyInteractive();
+    this.style.setProperty("--skyhub-roof-height", `${Number(config.height) || 280}px`);
   }
 
   getCardSize() {
-    return 6;
+    return 5;
+  }
+
+  getGridOptions() {
+    return { columns: 12, rows: "auto", min_columns: 4 };
   }
 
   set hass(hass) {
@@ -60,111 +130,140 @@ class SkyHubRoofCard extends HTMLElement {
     this.#update();
   }
 
+  #t() {
+    const lang = (this.#hass?.locale?.language ?? this.#hass?.language ?? "en").slice(0, 2);
+    return TEXT[lang] ?? TEXT.en;
+  }
+
   #update() {
     const hass = this.#hass;
     if (!hass || !this.#element) return;
-    const state = hass.states[this.#entity];
+    const t = this.#t();
+    const state = hass.states[this.#config.entity];
 
     if (!state || state.state === "unavailable") {
       // Keep the last rendered position rather than snapping the roof to
       // an arbitrary one: an unreachable controller means the position is
       // unknown, not that the roof moved.
-      this.#setStatus("Roof unavailable");
+      this.#show(this.#failed ? t.failed : t.unavailable, "", "var(--error-color, #ef4444)", null, false);
       return;
     }
 
-    const percent = state.attributes.current_position;
-    if (typeof percent === "number" && percent !== this.#lastPercent) {
+    const raw = state.attributes.current_position;
+    const percent = typeof raw === "number" && Number.isFinite(raw) ? raw : null;
+    if (percent !== this.#lastPercent) {
       this.#lastPercent = percent;
-      this.#element.setAttribute("percent", String(percent));
+      // Set the property, not the attribute. Attributes arrive as strings,
+      // and Vue only casts attributes of props typed exactly `Number` —
+      // `percent` is `[Number, null]`, so "42" stayed a string, failed the
+      // viewer's Number.isFinite check and every update after the first
+      // render was ignored. A property keeps the number a number.
+      this.#element.percent = percent;
     }
 
-    const stale = state.attributes.position_stale === true;
-    const label =
-      state.state === "opening"
-        ? "Opening"
-        : state.state === "closing"
-          ? "Closing"
-          : typeof percent === "number"
-            ? `${percent}% open`
-            : "Position unknown";
-    this.#setStatus(stale ? `${label} · uncalibrated` : label);
-  }
-
-  #setStatus(text) {
-    if (this.#status && this.#status.textContent !== text) {
-      this.#status.textContent = text;
-    }
-  }
-
-  #applyLock() {
-    if (!this.#element) return;
-    // The attribute freezes OrbitControls inside the viewer; pointer-events
-    // lets the page scroll normally even before the viewer has loaded.
-    if (this.#locked) {
-      this.#element.setAttribute("locked", "");
-      this.#element.style.pointerEvents = "none";
+    const s = state.state;
+    const moving = s === "opening" || s === "closing";
+    let label;
+    let color;
+    if (moving) {
+      label = `${s === "opening" ? t.opening : t.closing}${percent == null ? "" : ` · ${percent} %`}`;
+      color = "#60a5fa";
+    } else if (percent === 0 || s === "closed") {
+      label = t.closed;
+      color = "#22c55e";
+    } else if (percent === 100) {
+      label = t.open;
+      color = "#f59e0b";
+    } else if (percent != null) {
+      label = `${s === "open" ? t.open : t.stopped} · ${percent} %`;
+      color = "#f59e0b";
     } else {
-      this.#element.removeAttribute("locked");
-      this.#element.style.pointerEvents = "auto";
+      label = t.unknown;
+      color = "#94a3b8";
     }
-    if (this.#lock) {
-      this.#lock.textContent = this.#locked ? "\u{1F512}" : "\u{1F513}";
-      this.#lock.title = this.#locked
-        ? "Unlock to orbit and zoom"
-        : "Lock, so the page scrolls again";
-      this.#lock.setAttribute("aria-pressed", String(!this.#locked));
-      this.#lock.setAttribute(
-        "aria-label",
-        this.#locked ? "Unlock the 3D view" : "Lock the 3D view",
-      );
-    }
+    const note = state.attributes.position_stale === true ? t.stale : "";
+    this.#show(this.#failed ? t.failed : label, note, color, percent, moving);
+  }
+
+  #show(label, note, color, percent, moving) {
+    if (!this.#pill) return;
+    this.style.setProperty("--dot", color);
+    if (this.#label.textContent !== label) this.#label.textContent = label;
+    if (this.#note.textContent !== note) this.#note.textContent = note;
+    this.#note.hidden = !note;
+    this.#pill.classList.toggle("moving", moving);
+    this.#fill.style.width = `${percent == null ? 0 : percent}%`;
+  }
+
+  #applyInteractive() {
+    if (!this.#element) return;
+    const interactive = this.#config.interactive;
+    // `locked` freezes OrbitControls inside the viewer; pointer-events lets
+    // the page scroll normally even before the viewer has loaded.
+    this.#element.locked = !interactive;
+    this.#element.style.pointerEvents = interactive ? "auto" : "none";
+    this.#viewport.classList.toggle("interactive", interactive);
   }
 
   #render() {
     if (this.#element) return;
-    const card = document.createElement("ha-card");
-    if (this.#title) card.setAttribute("header", this.#title);
+    const root = this.attachShadow({ mode: "open" });
+    const style = document.createElement("style");
+    style.textContent = STYLE;
 
+    const card = document.createElement("ha-card");
     const viewport = document.createElement("div");
-    viewport.style.cssText = "position:relative;height:320px;overflow:hidden;border-radius:inherit";
+    viewport.className = "viewport";
+    // A tap opens the cover's more-info dialog, the same as any tile.
+    viewport.addEventListener("click", () => {
+      if (this.#config.interactive) return;
+      this.dispatchEvent(
+        new CustomEvent("hass-more-info", {
+          detail: { entityId: this.#config.entity },
+          bubbles: true,
+          composed: true,
+        }),
+      );
+    });
 
     this.#element = document.createElement("skyhub-roof-3d");
     // Served by the integration, not from the SkyHub host — the whole
     // point of the card.
     this.#element.setAttribute("model-base", `${STATIC_BASE}/models`);
-    this.#element.style.cssText = "display:block;height:100%";
 
-    this.#status = document.createElement("span");
-    this.#status.setAttribute("role", "status");
-    this.#status.style.cssText =
-      "position:absolute;bottom:12px;left:16px;font-size:12px;padding:4px 8px;" +
-      "border-radius:4px;background:var(--card-background-color);color:var(--primary-text-color)";
+    const overlay = document.createElement("div");
+    overlay.className = "overlay";
+    this.#pill = document.createElement("span");
+    this.#pill.className = "pill";
+    this.#pill.setAttribute("role", "status");
+    const dot = document.createElement("span");
+    dot.className = "dot";
+    this.#label = document.createElement("span");
+    this.#note = document.createElement("span");
+    this.#note.className = "note";
+    this.#note.hidden = true;
+    this.#pill.append(dot, this.#label, this.#note);
+    const bar = document.createElement("div");
+    bar.className = "bar";
+    this.#fill = document.createElement("div");
+    this.#fill.className = "fill";
+    bar.append(this.#fill);
+    overlay.append(this.#pill, bar);
 
-    this.#lock = document.createElement("button");
-    this.#lock.type = "button";
-    this.#lock.style.cssText =
-      "position:absolute;top:12px;right:12px;width:32px;height:32px;line-height:1;" +
-      "font-size:15px;cursor:pointer;border:none;border-radius:8px;" +
-      "background:var(--card-background-color);color:var(--primary-text-color);opacity:0.85";
-    this.#lock.addEventListener("click", () => {
-      this.#locked = !this.#locked;
-      this.#applyLock();
-    });
-
-    viewport.append(this.#element, this.#status, this.#lock);
+    viewport.append(this.#element, overlay);
     card.append(viewport);
-    this.replaceChildren(card);
-    this.#applyLock();
+    root.append(style, card);
+    this.#viewport = viewport;
 
     loadViewer().then(
       () => this.#update(),
       (error) => {
-        // Name the file that failed. The card stays registered either way,
-        // so the dashboard shows this rather than a missing-element message
-        // pointing at the wrong thing.
-        this.#setStatus(`3D viewer failed to load from ${VIEWER_URL}`);
-        console.error("skyhub-roof-card: could not load the viewer", error);
+        // Name the file that failed in the console. The card stays
+        // registered either way, so the dashboard shows this rather than a
+        // missing-element message pointing at the wrong thing.
+        this.#failed = true;
+        this.#update();
+        console.error(`skyhub-roof-card: could not load the viewer from ${VIEWER_URL}`, error);
       },
     );
   }

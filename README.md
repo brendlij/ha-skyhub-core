@@ -36,7 +36,6 @@ same source as SkyHub's own view. Add it to a dashboard as a manual card:
 ```yaml
 type: custom:skyhub-roof-card
 entity: cover.skyhub
-title: Observatory roof
 ```
 
 It makes no network call of its own. The position comes from the cover
@@ -45,10 +44,22 @@ where an iframe pointing at SkyHub on the LAN would simply go blank. When the
 controller is unreachable the roof holds its last known position rather than
 snapping to an arbitrary one.
 
-The view starts locked: a live 3D scene swallows the scroll wheel, so a
-dashboard scrolled past it would zoom the roof instead of moving the page.
-Click the padlock to orbit and zoom, click it again to hand scrolling back.
-Set `locked: false` in the card config to start unlocked.
+A status pill and a progress bar show the state and the position in the
+dashboard's language (German or English). Tapping the card opens the
+cover's more-info dialog.
+
+The view is fixed by default: a live 3D scene swallows the scroll wheel, so
+a dashboard scrolled past it would zoom the roof instead of moving the page.
+Set `interactive: true` to orbit and zoom instead (`locked: false` still
+works as the older spelling). `height` sets the viewer height in pixels
+(default 280).
+
+```yaml
+type: custom:skyhub-roof-card
+entity: cover.skyhub
+height: 300
+interactive: false
+```
 
 The card and its models are served by the integration at
 `/skyhub_core_static`; nothing needs adding to the Lovelace resource list.

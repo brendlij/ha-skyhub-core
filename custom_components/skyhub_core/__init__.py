@@ -11,6 +11,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.loader import async_get_integration
 
 from .api import SkyHubClient
 from .const import CONF_HOST, CONF_TOKEN, CONF_VERIFY_SSL, DOMAIN, STATIC_URL
@@ -49,7 +50,13 @@ async def _async_register_frontend(hass: HomeAssistant) -> None:
     # add_extra_js_url rather than a Lovelace resource entry: it works in
     # both storage and YAML dashboard modes, and leaves nothing behind in
     # the user's resource list if the integration is removed.
-    add_extra_js_url(hass, f"{STATIC_URL}/skyhub-roof-card.js")
+    #
+    # The path is served with long-lived cache headers, so the URL carries
+    # the integration version: without it, browsers kept running the old
+    # card for weeks after an update. The card passes the same query on to
+    # the viewer it imports.
+    integration = await async_get_integration(hass, DOMAIN)
+    add_extra_js_url(hass, f"{STATIC_URL}/skyhub-roof-card.js?v={integration.version}")
     _LOGGER.debug("Registered the roof card at %s", STATIC_URL)
 
 
