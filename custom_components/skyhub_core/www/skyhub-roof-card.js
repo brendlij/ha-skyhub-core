@@ -58,7 +58,7 @@ const TEXT = {
 const STYLE = `
   :host { display: block; }
   ha-card { overflow: hidden; height: 100%; }
-  .viewport { position: relative; height: var(--skyhub-roof-height, 280px); overflow: hidden; cursor: pointer; }
+  .viewport { position: relative; height: var(--skyhub-roof-height, 280px); overflow: hidden; }
   .viewport.interactive { cursor: grab; }
   skyhub-roof-3d { display: block; height: 100%; }
   .overlay {
@@ -131,7 +131,11 @@ class SkyHubRoofCard extends HTMLElement {
   }
 
   #t() {
-    const lang = (this.#hass?.locale?.language ?? this.#hass?.language ?? "en").slice(0, 2);
+    // `language: de` in the card config pins the labels; otherwise they
+    // follow the language of the Home Assistant user.
+    const lang = String(
+      this.#config.language ?? this.#hass?.locale?.language ?? this.#hass?.language ?? "en",
+    ).slice(0, 2);
     return TEXT[lang] ?? TEXT.en;
   }
 
@@ -214,17 +218,9 @@ class SkyHubRoofCard extends HTMLElement {
     const card = document.createElement("ha-card");
     const viewport = document.createElement("div");
     viewport.className = "viewport";
-    // A tap opens the cover's more-info dialog, the same as any tile.
-    viewport.addEventListener("click", () => {
-      if (this.#config.interactive) return;
-      this.dispatchEvent(
-        new CustomEvent("hass-more-info", {
-          detail: { entityId: this.#config.entity },
-          bubbles: true,
-          composed: true,
-        }),
-      );
-    });
+    // Deliberately no tap action. The roof is driven from the dashboard's
+    // own buttons, which ask for confirmation; a tap on the picture that
+    // opened the cover dialog was a way round those confirmations.
 
     this.#element = document.createElement("skyhub-roof-3d");
     // Served by the integration, not from the SkyHub host — the whole

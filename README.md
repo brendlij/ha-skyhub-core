@@ -44,9 +44,10 @@ where an iframe pointing at SkyHub on the LAN would simply go blank. When the
 controller is unreachable the roof holds its last known position rather than
 snapping to an arbitrary one.
 
-A status pill and a progress bar show the state and the position in the
-dashboard's language (German or English). Tapping the card opens the
-cover's more-info dialog.
+A status pill and a progress bar show the state and the position, in the
+Home Assistant user's language (German or English); `language: de` or
+`language: en` pins it. The card has no tap action on purpose: the roof is
+moved with the dashboard's own buttons and their confirmations.
 
 The view is fixed by default: a live 3D scene swallows the scroll wheel, so
 a dashboard scrolled past it would zoom the roof instead of moving the page.
@@ -58,6 +59,7 @@ works as the older spelling). `height` sets the viewer height in pixels
 type: custom:skyhub-roof-card
 entity: cover.skyhub
 height: 300
+language: de
 interactive: false
 ```
 
